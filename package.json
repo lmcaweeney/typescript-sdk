@@ -1,11 +1,29 @@
 {
-  "name": "typescript-sdk",
-  "version": "0.1.0-beta.1",
+  "name": "@palisadeinc/typescript-sdk",
+  "version": "0.1.0",
   "description": "A Typescript SDK for interacting with Palisade MPC based wallet-as-a-service (WaaS) platform.",
-  "main": "index.js",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "sdk:gen": "openapi-generator-cli generate -c gen.config.json -o sdk/typescript",
-    "sdk:batch": "openapi-generator-cli batch -c openapitools.json -o sdk/typescript"
+    "generate": "openapi-ts",
+    "build": "npm run generate && rm -rf dist && tsc -p tsconfig.build.json",
+    "typecheck": "npm run generate && tsc --noEmit"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
   },
   "repository": {
     "type": "git",
@@ -18,12 +36,14 @@
     "mpc"
   ],
   "author": "tkiddle",
-  "license": "ISC",
+  "license": "MIT",
   "bugs": {
     "url": "https://github.com/palisadeinc/typescript-sdk/issues"
   },
   "homepage": "https://github.com/palisadeinc/typescript-sdk#readme",
   "devDependencies": {
-    "@openapitools/openapi-generator-cli": "^2.23.3"
+    "@hey-api/openapi-ts": "0.99.0",
+    "@types/node": "^22.0.0",
+    "typescript": "~5.9.0"
   }
 }

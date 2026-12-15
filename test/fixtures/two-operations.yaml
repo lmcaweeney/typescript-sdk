@@ -1,0 +1,49 @@
+openapi: 3.0.0
+info:
+  title: Two operations
+  version: '1.0'
+servers:
+  - url: /
+    description: This environment
+paths:
+  /v2/widgets:
+    get:
+      operationId: WidgetService_ListWidgets
+      responses:
+        '200':
+          description: A successful response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListWidgetsResponse'
+    post:
+      operationId: WidgetService_CreateWidget
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Widget'
+      responses:
+        '200':
+          description: A successful response.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Widget'
+components:
+  schemas:
+    Widget:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+    ListWidgetsResponse:
+      type: object
+      properties:
+        widgets:
+          type: array
+          items:
+            $ref: '#/components/schemas/Widget'

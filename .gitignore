@@ -37,3 +37,6 @@ coverage/
 # package-lock.json
 # yarn.lock
 # pnpm-lock.yaml
+
+# Generated from the public spec by openapi-ts; never committed
+src/generated/
