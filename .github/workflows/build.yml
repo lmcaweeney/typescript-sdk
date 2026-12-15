@@ -28,6 +28,11 @@ on:
         description: URL of the run that started the release
         required: true
         type: string
+      dryRun:
+        description: Read the spec from test/fixtures and run npm publish --dry-run
+        required: false
+        default: false
+        type: boolean
       allowOperationCountChange:
         description: Skip the operation-count guard (manual runs only)
         required: false

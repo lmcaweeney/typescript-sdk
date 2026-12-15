@@ -1,0 +1,175 @@
+name: Release
+
+# Orders releases per environment, finds or builds the build for the spec, and promotes
+# it by moving dist-tags. Started only by custody's repository_dispatch or by hand;
+# never from a pull request or a push. Payload (D8): environment, mergeSha, mergeSeq,
+# apiGatewaySha, protoSha, specSha256, sourceRun. The payload reaches scripts only through
+# `env:`. No step holds a credential for any other repository, and none prints one.
+on:
+  repository_dispatch:
+    types: [sdk-release]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: sandbox or production
+        required: true
+        type: string
+      mergeSha:
+        description: Full SHA of the custody main commit
+        required: true
+        type: string
+      mergeSeq:
+        description: git rev-list --count --first-parent of mergeSha on main
+        required: true
+        type: string
+      apiGatewaySha:
+        required: true
+        type: string
+      protoSha:
+        required: true
+        type: string
+      specSha256:
+        description: SHA-256 of the public spec; the file is specs/<first 12 hex>.yaml on the specs branch
+        required: true
+        type: string
+      sourceRun:
+        description: URL of the run that started the release
+        required: true
+        type: string
+      dryRun:
+        description: Read the spec and state from test/fixtures; publish and move nothing
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+# Releases for one environment queue, none cancelled (D21). The ordering check and the
+# state write both happen inside this lock. A dry run has its own group so it never
+# waits behind, or holds up, a live release.
+concurrency:
+  group: sdk-release-${{ github.event.client_payload.environment || inputs.environment }}${{ inputs.dryRun && '-dry' || '' }}
+  cancel-in-progress: false
+  queue: max
+
+env:
+  ENVIRONMENT: ${{ github.event.client_payload.environment || inputs.environment }}
+  MERGE_SHA: ${{ github.event.client_payload.mergeSha || inputs.mergeSha }}
+  MERGE_SEQ: ${{ github.event.client_payload.mergeSeq || inputs.mergeSeq }}
+  API_GATEWAY_SHA: ${{ github.event.client_payload.apiGatewaySha || inputs.apiGatewaySha }}
+  PROTO_SHA: ${{ github.event.client_payload.protoSha || inputs.protoSha }}
+  SPEC_SHA256: ${{ github.event.client_payload.specSha256 || inputs.specSha256 }}
+  SOURCE_RUN: ${{ github.event.client_payload.sourceRun || inputs.sourceRun }}
+  # Only a manual run can be a dry run; a dispatch payload cannot ask for one.
+  DRY_RUN: ${{ inputs.dryRun && 'true' || 'false' }}
+
+jobs:
+  # Ordering, then the same-spec check. Reads only; moves nothing.
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      action: ${{ steps.gate.outputs.action }}
+      environment: ${{ steps.gate.outputs.environment }}
+      specSha256: ${{ steps.gate.outputs.specSha256 }}
+      apiGatewaySha: ${{ steps.gate.outputs.apiGatewaySha }}
+      protoSha: ${{ steps.gate.outputs.protoSha }}
+      mergeSha: ${{ steps.gate.outputs.mergeSha }}
+      sourceRun: ${{ steps.gate.outputs.sourceRun }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v6
+        if: ${{ !inputs.dryRun }}
+        with:
+          ref: specs
+          path: specs-branch
+          sparse-checkout: state
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://npm.pkg.github.com
+          scope: '@palisadeinc'
+
+      - name: Order and compare
+        id: gate
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/release/release.mjs gate
+
+      - name: Failure summary
+        if: failure()
+        run: node scripts/release/release.mjs summary
+
+  # Finds the build for the spec or makes it. The called workflow holds its own lock,
+  # environment and failure summary. Its jobs run only when the spec is new.
+  build:
+    needs: gate
+    if: ${{ needs.gate.outputs.action == 'promote' }}
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/build.yml
+    with:
+      environment: ${{ needs.gate.outputs.environment }}
+      specSha256: ${{ needs.gate.outputs.specSha256 }}
+      apiGatewaySha: ${{ needs.gate.outputs.apiGatewaySha }}
+      protoSha: ${{ needs.gate.outputs.protoSha }}
+      mergeSha: ${{ needs.gate.outputs.mergeSha }}
+      sourceRun: ${{ needs.gate.outputs.sourceRun }}
+      dryRun: ${{ inputs.dryRun == true }}
+
+  # Moves the tags, then records the release. Runs for a new spec once its build exists,
+  # and for an unchanged spec so the recorded position still advances.
+  promote:
+    needs: [gate, build]
+    if: >-
+      ${{ always() && needs.gate.result == 'success' && (
+        (needs.gate.outputs.action == 'noop' && needs.build.result == 'skipped') ||
+        (needs.gate.outputs.action == 'promote' && needs.build.result == 'success')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: sdk-publish
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://npm.pkg.github.com
+          scope: '@palisadeinc'
+
+      - name: Promote
+        if: ${{ needs.gate.outputs.action == 'promote' }}
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BUILD_VERSION: ${{ needs.build.outputs.version }}
+        run: node scripts/release/release.mjs promote
+
+      # Checked out only now, so the credential it keeps for the push is not on disk
+      # while the tags move.
+      - uses: actions/checkout@v6
+        if: ${{ !inputs.dryRun }}
+        with:
+          ref: specs
+          path: specs-branch
+          sparse-checkout: state
+
+      - name: Record the release
+        run: node scripts/release/release.mjs record
+
+      - name: Failure summary
+        if: failure()
+        run: node scripts/release/release.mjs summary

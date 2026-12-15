@@ -3,7 +3,7 @@
 
 import { mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { ReleaseCheckError, PACKAGE_NAME, REGISTRY } from './checks.mjs';
 
 const API = 'https://api.github.com';
@@ -36,15 +36,21 @@ export async function fetchVisibility({ fetch, token }) {
   return { status: 200, visibility: body.visibility };
 }
 
-// Metadata comes from the tarball's package.json: the registry's own `view` answer
-// may be a cached or abbreviated copy (D36).
-export function readPublishedMetadata({ exec, version }) {
+// Downloads a published version's tarball into a fresh directory and returns its path.
+export function packPublished({ exec, version }) {
   const dir = mkdtempSync(join(tmpdir(), 'sdk-pack-'));
   exec('npm', ['pack', `${PACKAGE_NAME}@${version}`, '--registry', REGISTRY, '--pack-destination', dir], {
     cwd: dir
   });
   const [tarball] = readdirSync(dir).filter((name) => name.endsWith('.tgz'));
   if (!tarball) throw new ReleaseCheckError(`npm pack produced no tarball for ${version}`);
-  const manifest = exec('tar', ['-xzOf', join(dir, tarball), 'package/package.json'], { cwd: dir });
+  return join(dir, tarball);
+}
+
+// Metadata comes from the tarball's package.json: the registry's own `view` answer
+// may be a cached or abbreviated copy (D36).
+export function readPublishedMetadata({ exec, version }) {
+  const tarball = packPublished({ exec, version });
+  const manifest = exec('tar', ['-xzOf', tarball, 'package/package.json'], { cwd: dirname(tarball) });
   return JSON.parse(manifest).palisade ?? {};
 }

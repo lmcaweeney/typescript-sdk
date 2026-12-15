@@ -28,12 +28,12 @@ import { fetchPackument, fetchVisibility, readPublishedMetadata } from './regist
 
 const FIXTURES = 'test/fixtures';
 const VISIBILITY_FIXTURE = join(FIXTURES, 'package-visibility.json');
-const sha256 = (data) => createHash('sha256').update(data).digest('hex');
-const reasonFile = (env) => join(env.RUNNER_TEMP ?? tmpdir(), 'build-failure-reason.txt');
-const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
-const token = (env) => env.NODE_AUTH_TOKEN ?? env.GITHUB_TOKEN ?? '';
+export const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+export const reasonFile = (env, name = 'build-failure-reason.txt') => join(env.RUNNER_TEMP ?? tmpdir(), name);
+export const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'));
+export const token = (env) => env.NODE_AUTH_TOKEN ?? env.GITHUB_TOKEN ?? '';
 
-function output(env, name, value) {
+export function output(env, name, value) {
   if (env.GITHUB_OUTPUT) appendFileSync(env.GITHUB_OUTPUT, `${name}=${value}\n`);
   else console.log(`output ${name}=${value}`);
 }
@@ -53,7 +53,7 @@ export function defaultExec(command, args, { cwd, env, inherit = false } = {}) {
 
 // Visibility comes from a canned fixture in a dry run, so a dry run never depends on
 // the org API (D46).
-async function visibility(ctx, inputs) {
+export async function visibility(ctx, inputs) {
   if (inputs.dryRun) return { status: 200, ...readJson(VISIBILITY_FIXTURE) };
   return fetchVisibility({ fetch: ctx.fetch, token: token(ctx.env) });
 }
@@ -78,6 +78,20 @@ async function targetBuildOperationCount(ctx, inputs, packument) {
   const version = packument?.distTags[TARGET_TAG[inputs.environment]];
   if (!version) return undefined;
   return readPublishedMetadata({ exec: ctx.exec, version }).operationCount;
+}
+
+// Every place that could send a publish elsewhere, checked for the package.json that
+// will be published.
+export function assertRegistryConfig(ctx, packageJson) {
+  const scopeRegistry = ctx
+    .exec('npm', ['config', 'get', '@palisadeinc:registry'], { env: ctx.env })
+    .trim();
+  checkRegistryConfig({
+    packageJson,
+    npmrcText: existsSync('.npmrc') ? readFileSync('.npmrc', 'utf8') : '',
+    env: ctx.env,
+    scopeRegistry
+  });
 }
 
 export const commands = {
@@ -114,15 +128,7 @@ export const commands = {
   // Everything that can stop the run before the SDK is generated.
   async preflight(ctx) {
     const inputs = parseInputs(ctx.env);
-    const scopeRegistry = ctx
-      .exec('npm', ['config', 'get', '@palisadeinc:registry'], { env: ctx.env })
-      .trim();
-    checkRegistryConfig({
-      packageJson: readJson('package.json'),
-      npmrcText: existsSync('.npmrc') ? readFileSync('.npmrc', 'utf8') : '',
-      env: ctx.env,
-      scopeRegistry
-    });
+    assertRegistryConfig(ctx, readJson('package.json'));
     const packument = await fetchPackument({ fetch: ctx.fetch, token: token(ctx.env) });
     checkOperationCount({
       previous: await targetBuildOperationCount(ctx, inputs, packument),
@@ -191,23 +197,29 @@ export const commands = {
   },
 
   async summary(ctx) {
-    const safe = (value, pattern) => (pattern.test(value ?? '') ? value : '(not provided or invalid)');
-    const reasonPath = reasonFile(ctx.env);
-    const reason = existsSync(reasonPath)
-      ? readFileSync(reasonPath, 'utf8').trim()
-      : 'a step failed before it recorded a reason; see the run log';
-    const text = [
-      '## SDK build failed',
-      '',
-      `- Environment: ${safe(ctx.env.ENVIRONMENT, /^(sandbox|production)$/)}`,
-      `- api-gateway commit: ${safe(ctx.env.API_GATEWAY_SHA, /^[0-9a-f]{40}$/)}`,
-      `- Reason: ${reason}`,
-      ''
-    ].join('\n');
-    if (ctx.env.GITHUB_STEP_SUMMARY) appendFileSync(ctx.env.GITHUB_STEP_SUMMARY, text);
-    else console.log(text);
+    writeFailureSummary(ctx.env, { title: 'SDK build failed', reasonPath: reasonFile(ctx.env) });
   }
 };
+
+// The three facts every failed run reports (R10). The environment and commit are
+// echoed only when they look like what the payload allows, so the summary cannot be
+// used to print anything else.
+export function writeFailureSummary(env, { title, reasonPath }) {
+  const safe = (value, pattern) => (pattern.test(value ?? '') ? value : '(not provided or invalid)');
+  const reason = existsSync(reasonPath)
+    ? readFileSync(reasonPath, 'utf8').trim()
+    : 'a step failed before it recorded a reason; see the run log';
+  const text = [
+    `## ${title}`,
+    '',
+    `- Environment: ${safe(env.ENVIRONMENT, /^(sandbox|production)$/)}`,
+    `- api-gateway commit: ${safe(env.API_GATEWAY_SHA, /^[0-9a-f]{40}$/)}`,
+    `- Reason: ${reason}`,
+    ''
+  ].join('\n');
+  if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, text);
+  else console.log(text);
+}
 
 function npm(ctx, args, reason) {
   const inputs = parseInputs(ctx.env);
@@ -218,23 +230,31 @@ function npm(ctx, args, reason) {
   }
 }
 
-function scrub(message, env) {
-  return [env.NODE_AUTH_TOKEN, env.GITHUB_TOKEN]
-    .filter((secret) => secret && secret.length >= 8)
+// Masks the publish token and any other credential-looking variable, by name, so a
+// message built from a child process's output cannot carry one into a log or summary.
+export function scrub(message, env) {
+  const secrets = Object.entries(env)
+    .filter(([name]) => /TOKEN|SECRET|PASSWORD|CREDENTIAL|KEY/i.test(name))
+    .map(([, value]) => value);
+  return secrets
+    .filter((secret) => typeof secret === 'string' && secret.length >= 8)
     .reduce((text, secret) => text.split(secret).join('***'), message);
 }
 
-export async function run(name, ctx) {
-  const command = commands[name];
+// Runs one step; a failure leaves its reason in a file for the closing summary step.
+export async function runCommand(table, name, ctx, reasonName) {
+  const command = table[name];
   if (!command) throw new Error(`unknown command ${name}`);
   try {
     await command(ctx);
   } catch (error) {
     const reason = scrub(error.message.split('\n')[0], ctx.env);
-    if (name !== 'summary') writeFileSync(reasonFile(ctx.env), `${reason}\n`);
+    if (name !== 'summary') writeFileSync(reasonFile(ctx.env, reasonName), `${reason}\n`);
     throw Object.assign(error, { message: reason });
   }
 }
+
+export const run = (name, ctx) => runCommand(commands, name, ctx, 'build-failure-reason.txt');
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {

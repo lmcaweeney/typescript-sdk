@@ -179,6 +179,105 @@ export function minorOf(version) {
   return Number(match[1]);
 }
 
+// The release payload is the build inputs plus the main-branch position (D8).
+export function parseReleaseInputs(env) {
+  const inputs = parseInputs(env);
+  const mergeSeq = env.MERGE_SEQ ?? '';
+  if (!/^[1-9]\d{0,14}$/.test(mergeSeq)) fail('mergeSeq must be a positive integer');
+  return { ...inputs, mergeSeq: Number(mergeSeq) };
+}
+
+// state/<environment>.sha holds `<mergeSha> <mergeSeq>`; no file means no prior release
+// (D22). A file that does not parse is an error, never "no prior release": reading it as
+// empty would let an old release through.
+export function parseState(text) {
+  if (text === null || text === undefined) return null;
+  const match = /^([0-9a-f]{40}) ([1-9]\d{0,14})\n?$/.exec(text);
+  if (!match) fail('the recorded release state is not "<mergeSha> <mergeSeq>"');
+  return { mergeSha: match[1], mergeSeq: Number(match[2]) };
+}
+
+export const formatState = ({ mergeSha, mergeSeq }) => `${mergeSha} ${mergeSeq}\n`;
+
+// A lower mergeSeq, or an equal one with another mergeSha, is stale; the same commit
+// again is a re-run and proceeds (D22).
+export function checkOrder(recorded, inputs) {
+  if (recorded === null) return { proceed: true };
+  if (inputs.mergeSeq < recorded.mergeSeq) {
+    return {
+      proceed: false,
+      reason: `mergeSeq ${inputs.mergeSeq} is older than the recorded ${recorded.mergeSeq}`
+    };
+  }
+  if (inputs.mergeSeq === recorded.mergeSeq && inputs.mergeSha !== recorded.mergeSha) {
+    return {
+      proceed: false,
+      reason: `mergeSeq ${inputs.mergeSeq} is already recorded for commit ${recorded.mergeSha}`
+    };
+  }
+  return { proceed: true };
+}
+
+// A tag counts only when its version is the right kind: `sandbox` points at a
+// pre-release build, `latest` at a plain release (D36).
+export function isTagKindValid(environment, version) {
+  const preRelease = /^0\.\d+\.\d+-s[0-9a-f]{12}$/.test(version);
+  const plain = /^0\.\d+\.\d+$/.test(version);
+  return environment === 'sandbox' ? preRelease : plain;
+}
+
+// The minor of a build version made for this spec.
+export function minorOfBuild(version, hash12) {
+  const match = new RegExp(`^0\\.(\\d+)\\.\\d+-s${hash12}$`).exec(version);
+  if (!match) fail(`${version} is not a build of spec ${hash12}`);
+  return Number(match[1]);
+}
+
+const plainPattern = (minor) => new RegExp(`^0\\.${minor}\\.(\\d+)$`);
+
+// Plain releases under a minor, newest first.
+export function plainReleases(versions, minor) {
+  const pattern = plainPattern(minor);
+  return versions
+    .map((version) => ({ version, release: Number(pattern.exec(version)?.[1]) }))
+    .filter((entry) => !Number.isNaN(entry.release))
+    .sort((a, b) => b.release - a.release)
+    .map((entry) => entry.version);
+}
+
+export function nextReleaseVersion(versions, minor) {
+  const [newest] = plainReleases(versions, minor);
+  const highest = newest ? Number(plainPattern(minor).exec(newest)[1]) : 0;
+  return `0.${minor}.${highest + 1}`;
+}
+
+// The promoted version keeps the build's operation count and records which build it
+// came from (R11); the commits and run are those of the release that promoted it.
+export function promotedMetadata({ inputs, source, sourceBuild, releaseRun }) {
+  return {
+    apiGatewaySha: inputs.apiGatewaySha,
+    protoSha: inputs.protoSha,
+    specSha256: inputs.specSha256,
+    operationCount: source.operationCount,
+    sourceRun: inputs.sourceRun,
+    buildRun: releaseRun,
+    sourceBuild
+  };
+}
+
+// before/after map a path under dist/ to the SHA-256 of its contents. Production must
+// publish exactly the code that ran on Sandbox (D28).
+export function checkDistIdentical(before, after) {
+  const paths = new Set([...Object.keys(before), ...Object.keys(after)]);
+  if (Object.keys(before).length === 0) fail('the source build has no dist/ files');
+  const differing = [...paths].filter((path) => before[path] !== after[path]).sort();
+  if (differing.length > 0) {
+    const shown = differing.slice(0, 5).join(', ');
+    const more = differing.length > 5 ? ` and ${differing.length - 5} more` : '';
+    fail(`dist/ differs from the source build in ${differing.length} file(s): ${shown}${more}`);
+  }
+}
+
 export function buildMetadata({ inputs, operationCount, buildRun }) {
   return {
     apiGatewaySha: inputs.apiGatewaySha,
