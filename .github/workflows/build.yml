@@ -1,0 +1,190 @@
+name: Build
+
+# One build per distinct public spec. Called by the release workflow or started by
+# hand; never from a pull request or a push. The spec is read only from this repo:
+# the `specs` branch, or fixtures under test/fixtures on a dry run. No step holds a
+# credential for any other repository.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        description: sandbox or production
+        required: true
+        type: string
+      specSha256:
+        description: SHA-256 of the public spec; the file is specs/<first 12 hex>.yaml on the specs branch
+        required: true
+        type: string
+      apiGatewaySha:
+        required: true
+        type: string
+      protoSha:
+        required: true
+        type: string
+      mergeSha:
+        required: true
+        type: string
+      sourceRun:
+        description: URL of the run that started the release
+        required: true
+        type: string
+      allowOperationCountChange:
+        description: Skip the operation-count guard (manual runs only)
+        required: false
+        default: false
+        type: boolean
+    outputs:
+      version:
+        description: The build's version
+        value: ${{ jobs.build.outputs.version }}
+      reused:
+        description: "true when an existing build was found and nothing was published"
+        value: ${{ jobs.build.outputs.reused }}
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: sandbox or production
+        required: true
+        type: string
+      specSha256:
+        description: SHA-256 of the public spec; the file is specs/<first 12 hex>.yaml on the specs branch
+        required: true
+        type: string
+      apiGatewaySha:
+        required: true
+        type: string
+      protoSha:
+        required: true
+        type: string
+      mergeSha:
+        required: true
+        type: string
+      sourceRun:
+        description: URL of the run that started the release
+        required: true
+        type: string
+      dryRun:
+        description: Read the spec from test/fixtures and run npm publish --dry-run
+        required: false
+        default: false
+        type: boolean
+      allowOperationCountChange:
+        description: Skip the operation-count guard
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: sdk-publish
+    permissions:
+      contents: read
+      packages: write
+    # Finding a build and numbering a new one happen inside this lock, so runs never collide.
+    concurrency:
+      group: typescript-sdk-build
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      version: ${{ steps.result.outputs.version }}
+      reused: ${{ steps.result.outputs.reused }}
+    env:
+      ENVIRONMENT: ${{ inputs.environment }}
+      SPEC_SHA256: ${{ inputs.specSha256 }}
+      API_GATEWAY_SHA: ${{ inputs.apiGatewaySha }}
+      PROTO_SHA: ${{ inputs.protoSha }}
+      MERGE_SHA: ${{ inputs.mergeSha }}
+      SOURCE_RUN: ${{ inputs.sourceRun }}
+      DRY_RUN: ${{ inputs.dryRun && 'true' || 'false' }}
+      ALLOW_OPERATION_COUNT_CHANGE: ${{ inputs.allowOperationCountChange && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@v6
+        if: ${{ !inputs.dryRun }}
+        with:
+          ref: specs
+          path: specs-branch
+          sparse-checkout: specs
+          persist-credentials: false
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          registry-url: https://npm.pkg.github.com
+          scope: '@palisadeinc'
+
+      - run: npm ci
+
+      - name: Read and validate the spec
+        id: spec
+        run: node scripts/release/build.mjs read-spec
+
+      - name: Find an existing build
+        id: find
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/release/build.mjs find-build
+
+      - name: Safety checks
+        if: steps.find.outputs.reused != 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPERATION_COUNT: ${{ steps.spec.outputs.operation-count }}
+        run: node scripts/release/build.mjs preflight
+
+      - name: Generate
+        if: steps.find.outputs.reused != 'true'
+        env:
+          PUBLIC_SPEC: ${{ steps.spec.outputs.spec-file }}
+        run: node scripts/release/build.mjs generate
+
+      - name: Type-check
+        if: steps.find.outputs.reused != 'true'
+        env:
+          PUBLIC_SPEC: ${{ steps.spec.outputs.spec-file }}
+        run: node scripts/release/build.mjs typecheck
+
+      - name: Build
+        if: steps.find.outputs.reused != 'true'
+        env:
+          PUBLIC_SPEC: ${{ steps.spec.outputs.spec-file }}
+        run: node scripts/release/build.mjs build
+
+      - name: Version and metadata
+        id: prepare
+        if: steps.find.outputs.reused != 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPERATION_COUNT: ${{ steps.spec.outputs.operation-count }}
+        run: node scripts/release/build.mjs prepare
+
+      # Always under dist-tag `build` and the explicit registry; see the script.
+      - name: Publish
+        if: steps.find.outputs.reused != 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/release/build.mjs publish
+
+      - name: Verify the package is private
+        if: steps.find.outputs.reused != 'true'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/release/build.mjs verify-visibility
+
+      - name: Report the build
+        id: result
+        env:
+          REUSED: ${{ steps.find.outputs.reused }}
+          VERSION: ${{ steps.find.outputs.version || steps.prepare.outputs.version }}
+        run: node scripts/release/build.mjs result
+
+      - name: Failure summary
+        if: failure()
+        run: node scripts/release/build.mjs summary
