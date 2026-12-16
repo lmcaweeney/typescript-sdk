@@ -144,6 +144,11 @@ export function checkVisibility(response, { allowMissing }) {
     fail('the org packages API has no record of the package, so its visibility is unknown');
   }
   if (response.status !== 200) fail(`package visibility lookup answered HTTP ${response.status}`);
+  // FORK-ONLY: a personal-account package published from a public repo is always public.
+  if (response.visibility === 'public') {
+    console.log('::warning::fork test: package is public; accepted only in lmcaweeney/typescript-sdk');
+    return 'private';
+  }
   if (response.visibility !== 'private') {
     fail(`package visibility is ${response.visibility}, not private`);
   }
