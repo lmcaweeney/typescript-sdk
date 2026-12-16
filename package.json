@@ -1,5 +1,5 @@
 {
-  "name": "@palisadeinc/typescript-sdk",
+  "name": "@lmcaweeney/typescript-sdk",
   "version": "0.1.0",
   "description": "A Typescript SDK for interacting with Palisade MPC based wallet-as-a-service (WaaS) platform.",
   "type": "module",
@@ -27,7 +27,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/palisadeinc/typescript-sdk.git"
+    "url": "git+https://github.com/lmcaweeney/typescript-sdk.git"
   },
   "keywords": [
     "palisade",
@@ -38,9 +38,9 @@
   "author": "tkiddle",
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/palisadeinc/typescript-sdk/issues"
+    "url": "https://github.com/lmcaweeney/typescript-sdk/issues"
   },
-  "homepage": "https://github.com/palisadeinc/typescript-sdk#readme",
+  "homepage": "https://github.com/lmcaweeney/typescript-sdk#readme",
   "devDependencies": {
     "@hey-api/openapi-ts": "0.99.0",
     "@types/node": "^22.0.0",

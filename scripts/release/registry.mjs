@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { ReleaseCheckError, PACKAGE_NAME, REGISTRY } from './checks.mjs';
 
 const API = 'https://api.github.com';
-const PACKAGE_PATH = '/orgs/palisadeinc/packages/npm/typescript-sdk';
+const PACKAGE_PATH = '/users/lmcaweeney/packages/npm/typescript-sdk';
 
 const authHeaders = (token) => ({
   Authorization: `Bearer ${token}`,

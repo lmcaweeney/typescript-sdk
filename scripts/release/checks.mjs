@@ -3,8 +3,8 @@
 // inputs before anything is published.
 
 export const REGISTRY = 'https://npm.pkg.github.com';
-export const SCOPE = '@palisadeinc';
-export const PACKAGE_NAME = '@palisadeinc/typescript-sdk';
+export const SCOPE = '@lmcaweeney';
+export const PACKAGE_NAME = '@lmcaweeney/typescript-sdk';
 export const OPERATION_COUNT_THRESHOLD = 0.1;
 
 const SHA256 = /^[0-9a-f]{64}$/;

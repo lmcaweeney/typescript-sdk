@@ -84,7 +84,7 @@ async function targetBuildOperationCount(ctx, inputs, packument) {
 // will be published.
 export function assertRegistryConfig(ctx, packageJson) {
   const scopeRegistry = ctx
-    .exec('npm', ['config', 'get', '@palisadeinc:registry'], { env: ctx.env })
+    .exec('npm', ['config', 'get', '@lmcaweeney:registry'], { env: ctx.env })
     .trim();
   checkRegistryConfig({
     packageJson,

@@ -96,7 +96,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           registry-url: https://npm.pkg.github.com
-          scope: '@palisadeinc'
+          scope: '@lmcaweeney'
 
       - name: Order and compare
         id: gate
@@ -149,7 +149,7 @@ jobs:
         with:
           node-version-file: .nvmrc
           registry-url: https://npm.pkg.github.com
-          scope: '@palisadeinc'
+          scope: '@lmcaweeney'
 
       - name: Promote
         if: ${{ needs.gate.outputs.action == 'promote' }}
